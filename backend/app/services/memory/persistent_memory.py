@@ -48,6 +48,7 @@ class PersistentMemoryStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     @contextmanager
@@ -138,6 +139,19 @@ class PersistentMemoryStore:
                     applied_at TEXT NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS memory_deletion_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    deleted_at TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT 'user_requested'
+                )
+            """)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_deletion_owner_key "
+                "ON memory_deletion_events(owner_id, key, id)"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_memory_history_owner_key "
                 "ON memory_history(owner_id, key, id)"
@@ -436,33 +450,39 @@ class PersistentMemoryStore:
             return item, is_conflict
 
     def delete_memory(self, key: str, owner_id: str | None = None) -> bool:
-        """Delete one principal-scoped memory and retain a provenance audit record."""
+        """Erase active and historical plaintext for one principal-scoped memory.
+
+        The deletion event retains only non-content metadata. This does not erase
+        copies held in conversation messages, source files, filesystem backups,
+        external exports, or old database backups.
+        """
         clean_key = key.strip().lower()
         owner = self._owner(owner_id, self.legacy_owner_id)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
         with self.transaction() as conn:
             row = conn.execute(
-                "SELECT value, provenance, source FROM user_memories WHERE owner_id = ? AND key = ?",
+                "SELECT 1 FROM user_memories WHERE owner_id = ? AND key = ?",
                 (owner, clean_key),
             ).fetchone()
             if not row:
                 return False
+
+            # Remove all historical plaintext for this memory before writing
+            # a content-free deletion event.
             conn.execute(
-                """
-                INSERT INTO memory_history
-                    (owner_id, key, old_value, new_value, provenance, source, action, changed_at)
-                VALUES (?, ?, ?, NULL, ?, ?, 'delete', ?)
-                """,
-                (
-                    owner,
-                    clean_key,
-                    row["value"],
-                    row["provenance"],
-                    row["source"],
-                    datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                ),
+                "DELETE FROM memory_history WHERE owner_id = ? AND key = ?",
+                (owner, clean_key),
             )
             conn.execute(
-                "DELETE FROM user_memories WHERE owner_id = ? AND key = ?", (owner, clean_key)
+                "DELETE FROM user_memories WHERE owner_id = ? AND key = ?",
+                (owner, clean_key),
+            )
+            conn.execute(
+                """
+                INSERT INTO memory_deletion_events(owner_id, key, deleted_at, reason)
+                VALUES (?, ?, ?, 'user_requested')
+                """,
+                (owner, clean_key, now),
             )
             return True
 
