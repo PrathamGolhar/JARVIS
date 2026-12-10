@@ -24,7 +24,8 @@ Custom upload and generated-file directories can be set with `JARVIS_UPLOAD_ROOT
 - `sessions`: session ID, owner ID, and timestamps.
 - `artifacts`: generated-file ownership and session metadata.
 - `user_memories`: owner-scoped key/value facts with category, provenance, source, confidence, and timestamps.
-- `memory_history`: history of changes to user memories.
+- `memory_history`: history of changes to user memories; value-bearing rows for a deleted memory are purged by the memory deletion path.
+- `memory_deletion_events`: content-free deletion metadata (owner, key, timestamp, reason).
 - `memory_migrations`: applied memory migration markers.
 
 `jarvis_documents.db` currently creates:
@@ -39,4 +40,4 @@ Retrieval uses SQLite full-text search; there is no vector-embedding database. I
 
 `JARVIS_DATABASE_URL` / `DATABASE_URL` is parsed and reported by settings diagnostics, but the persistence stores construct their paths from `settings.data_dir` and do not use that URL. Do not rely on it to move or migrate data.
 
-Back up the full `backend/data/` directory while the application is stopped or use SQLite's supported backup API for each database. Uploaded/generated files and JSON state are separate from SQLite and must also be retained. No application-level encryption at rest is implemented; protect the data directory using host or volume controls appropriate to the deployment.
+Back up the full `backend/data/` directory while the application is stopped or use SQLite's supported backup API for each database. Uploaded/generated files and JSON state are separate from SQLite and must also be retained. SQLite connections enable `secure_delete` for pages affected by deletion. This does not erase prior backups, external copies, WAL snapshots created before the change, conversation-message duplicates, or source files; those require separate retention/deletion workflows. No application-level encryption at rest is implemented; protect the data directory using host or volume controls appropriate to the deployment.
