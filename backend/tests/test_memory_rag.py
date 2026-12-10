@@ -244,3 +244,40 @@ def test_rag_owner_project_scope_and_idempotent_reindex(tmp_path: Path):
     assert session_results[0]["metadata"]["page_start"] == 2
     assert store.search("temperature anomaly", project_id="project_a", owner_id="owner_alice")
     assert store.search("temperature anomaly", project_id="project_a", owner_id="owner_bob") == []
+
+
+
+def test_memory_delete_erases_plaintext_from_history_and_keeps_metadata(tmp_path: Path):
+    db_file = tmp_path / "memory_erasure.db"
+    store = PersistentMemoryStore(db_path=str(db_file))
+    store.set_memory("private_detail", "sensitive historical value", owner_id="owner_alice")
+    store.set_memory("private_detail", "replacement sensitive value", owner_id="owner_alice")
+
+    assert store.delete_memory("private_detail", owner_id="owner_alice") is True
+    assert store.get_memory("private_detail", owner_id="owner_alice") is None
+
+    with sqlite3.connect(db_file) as conn:
+        history = conn.execute(
+            "SELECT old_value, new_value FROM memory_history "
+            "WHERE owner_id = ? AND key = ?",
+            ("owner_alice", "private_detail"),
+        ).fetchall()
+        deletion = conn.execute(
+            "SELECT owner_id, key, reason FROM memory_deletion_events "
+            "WHERE owner_id = ? AND key = ?",
+            ("owner_alice", "private_detail"),
+        ).fetchall()
+
+    assert history == []
+    assert deletion == [("owner_alice", "private_detail", "user_requested")]
+    assert store.delete_memory("private_detail", owner_id="owner_alice") is False
+
+
+def test_memory_delete_does_not_affect_another_principal(tmp_path: Path):
+    store = PersistentMemoryStore(db_path=str(tmp_path / "memory_owner_erasure.db"))
+    store.set_memory("private_detail", "Alice value", owner_id="owner_alice")
+    store.set_memory("private_detail", "Bob value", owner_id="owner_bob")
+
+    assert store.delete_memory("private_detail", owner_id="owner_alice") is True
+    assert store.get_memory("private_detail", owner_id="owner_alice") is None
+    assert store.get_memory("private_detail", owner_id="owner_bob") == "Bob value"
